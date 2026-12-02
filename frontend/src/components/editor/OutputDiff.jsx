@@ -17,22 +17,22 @@ const OutputDiff = ({ expected, actual }) => {
 
   const column = (title, lines, tone) => (
     <div className="min-w-0">
-      <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1">{title}</div>
-      <div className="rounded border border-slate-800 bg-slate-950 overflow-x-auto">
+      <div className="text-xs font-medium text-graphite mb-1.5">{title}</div>
+      <div className="rounded-md border border-rule bg-sunken/60 overflow-x-auto py-1">
         {lines.length === 0 || (lines.length === 1 && lines[0] === '') ? (
-          <div className="px-2 py-1 text-[11px] text-slate-600 italic">(no output)</div>
+          <div className="px-3 py-1 text-xs text-faint italic">No output</div>
         ) : (
           lines.map((line, i) => {
             const isDiff = i === firstDiff;
             return (
               <div
                 key={i}
-                className={`flex gap-2 px-2 py-0.5 font-mono text-[11px] whitespace-pre ${
-                  isDiff ? `${tone} font-medium` : 'text-slate-300'
+                className={`flex gap-3 px-3 font-mono text-[12.5px] leading-6 whitespace-pre ${
+                  isDiff ? tone : 'text-ink'
                 }`}
               >
-                <span className="select-none text-slate-600 w-5 shrink-0 text-right">{i + 1}</span>
-                <span>{line === '' ? ' ' : line}</span>
+                <span className="select-none text-faint w-5 shrink-0 text-right tabular-nums">{i + 1}</span>
+                <span>{line === '' ? ' ' : line}</span>
               </div>
             );
           })
@@ -42,16 +42,16 @@ const OutputDiff = ({ expected, actual }) => {
   );
 
   return (
-    <div className="space-y-1">
-      <div className="grid grid-cols-2 gap-2">
-        {column('Expected', expectedLines, 'bg-emerald-500/10 text-emerald-300')}
-        {column('Your output', actualLines, 'bg-rose-500/10 text-rose-300')}
+    <div className="space-y-2">
+      <div className="grid sm:grid-cols-2 gap-3">
+        {column('Expected output', expectedLines, 'bg-ok/12 text-ok font-medium')}
+        {column('Your output', actualLines, 'bg-bad/12 text-bad font-medium')}
       </div>
       {firstDiff >= 0 && (
-        <p className="text-[11px] text-amber-400">
-          First difference on line {firstDiff + 1}
+        <p className="text-xs text-warn">
+          Outputs first differ on line {firstDiff + 1}.
           {expectedLines.length !== actualLines.length &&
-            ` · expected ${expectedLines.length} line${expectedLines.length === 1 ? '' : 's'}, got ${actualLines.length}`}
+            ` Expected ${expectedLines.length} line${expectedLines.length === 1 ? '' : 's'}, got ${actualLines.length}.`}
         </p>
       )}
     </div>

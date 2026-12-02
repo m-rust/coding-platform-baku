@@ -17,3 +17,5 @@ logs/
 Thumbs.db
 *.swp
 CLAUDE.md
+.neon
+deploy/

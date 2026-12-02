@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Outlet, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Outlet, Navigate, useParams } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import api from './services/api.js';
 import { useAuthStore } from './store/authStore.js';
@@ -14,12 +14,18 @@ import Profile from './pages/Profile.jsx';
 import ProtectedRoute from './components/common/ProtectedRoute.jsx';
 
 const StandardLayout = () => (
-  <main className="flex-1 overflow-y-auto">
-    <div className="max-w-6xl w-full mx-auto px-4 py-6">
+  // `relative` keeps absolutely positioned children (e.g. Tailwind's sr-only
+  // labels) inside this scroll area. Without it they're placed against the
+  // page itself, stretch the document, and Chrome shows a second scrollbar.
+  <main className="relative flex-1 overflow-y-auto">
+    <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
       <Outlet />
     </div>
   </main>
 );
+
+// Keyed on the id so moving between problems mounts a fresh page with fresh state.
+const ProblemRoute = () => <ProblemDetailPage key={useParams().id} />;
 
 function App() {
   const isBootstrapped = useAuthStore((state) => state.isBootstrapped);
@@ -44,11 +50,11 @@ function App() {
 
   return (
     <BrowserRouter>
-      <div className="h-screen bg-slate-950 text-slate-50 flex flex-col overflow-hidden">
+      <div className="relative h-screen bg-paper text-ink flex flex-col overflow-hidden">
         <Navbar />
         <Routes>
           <Route element={<ProtectedRoute />}>
-            <Route path="/problems/:id" element={<ProblemDetailPage />} />
+            <Route path="/problems/:id" element={<ProblemRoute />} />
           </Route>
 
           <Route element={<StandardLayout />}>
@@ -62,7 +68,20 @@ function App() {
             </Route>
           </Route>
         </Routes>
-        <Toaster position="top-right" />
+        <Toaster
+          position="bottom-right"
+          toastOptions={{
+            style: {
+              background: 'var(--sheet)',
+              color: 'var(--ink)',
+              border: '1px solid var(--rule)',
+              fontSize: '14px',
+              borderRadius: '8px',
+            },
+            success: { iconTheme: { primary: 'var(--ok)', secondary: 'var(--sheet)' } },
+            error: { iconTheme: { primary: 'var(--bad)', secondary: 'var(--sheet)' } },
+          }}
+        />
       </div>
     </BrowserRouter>
   );
