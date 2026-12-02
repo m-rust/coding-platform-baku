@@ -168,9 +168,9 @@ const getAllProblems = async (req, res) => {
                 where,
                 skip,
                 take,
-                // id breaks createdAt ties (bulk inserts share one timestamp);
-                // without it the order, and therefore paging, is arbitrary.
-                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                // Problem number order (matches the # column). id is unique,
+                // so the order, and therefore paging, is stable.
+                orderBy: { id: 'asc' },
                 include: {
                     createdBy: {
                         select: {
