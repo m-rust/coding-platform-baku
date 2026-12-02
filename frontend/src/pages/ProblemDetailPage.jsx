@@ -1,16 +1,16 @@
-import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import toast from 'react-hot-toast';
-import OutputDiff from '../components/editor/OutputDiff.jsx';
+import { ArrowLeft, Copy, Pencil, Play, Plus, RotateCcw, Send, Trash2 } from 'lucide-react';
+import TestResults from '../components/editor/TestResults.jsx';
 import api from '../services/api.js';
 import { useAuthStore } from '../store/authStore.js';
+import { useThemeStore } from '../store/themeStore.js';
 import LoadingSpinner from '../components/common/LoadingSpinner.jsx';
-import lightModeIcon from '../assets/light-mode.png';
-import darkModeIcon from '../assets/dark-mode.png';
-import resetIcon from '../assets/reset.png';
+import { difficultyOf, languageLabel, percent, timeAgo, verdictLabel, verdictTone } from '../lib/judge.js';
 
 const DIFFICULTIES = ['easy', 'medium', 'hard'];
 
@@ -28,21 +28,57 @@ const defaultStarterCode = {
   cpp: '#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n\n    \n    return 0;\n}\n',
 };
 
-const difficultyConfig = {
-  easy:   { label: 'Easy',   cls: 'text-emerald-400 bg-emerald-400/10 border border-emerald-400/20' },
-  medium: { label: 'Medium', cls: 'text-amber-400  bg-amber-400/10  border border-amber-400/20'  },
-  hard:   { label: 'Hard',   cls: 'text-rose-400   bg-rose-400/10   border border-rose-400/20'   },
+const TABS = [
+  { id: 'Description', label: 'Problem' },
+  { id: 'Submissions', label: 'My submissions' },
+];
+
+// Monaco themes that sit on the same surface colours as the rest of the app.
+const defineEditorThemes = (monaco) => {
+  monaco.editor.defineTheme('baku-light', {
+    base: 'vs',
+    inherit: true,
+    rules: [],
+    colors: {
+      'editor.background': '#ffffff',
+      'editor.lineHighlightBackground': '#f4f5f7',
+      'editorLineNumber.foreground': '#a9afbb',
+      'editorLineNumber.activeForeground': '#161b26',
+      'editor.selectionBackground': '#2f45c42e',
+      'editorCursor.foreground': '#2f45c4',
+    },
+  });
+  monaco.editor.defineTheme('baku-dark', {
+    base: 'vs-dark',
+    inherit: true,
+    rules: [],
+    colors: {
+      'editor.background': '#161b26',
+      'editor.lineHighlightBackground': '#1d2330',
+      'editorLineNumber.foreground': '#4e5567',
+      'editorLineNumber.activeForeground': '#e7e9ee',
+      'editor.selectionBackground': '#8798ff40',
+      'editorCursor.foreground': '#8798ff',
+    },
+  });
 };
 
-const statusColors = {
-  accepted:             'text-emerald-400',
-  wrong_answer:         'text-rose-400',
-  time_limit_exceeded:  'text-amber-400',
-  compilation_error:    'text-rose-400',
-  runtime_error:        'text-rose-400',
-};
-
-const TABS = ['Description', 'Submissions'];
+const CopyButton = ({ text }) => (
+  <button
+    type="button"
+    onClick={() =>
+      navigator.clipboard
+        ?.writeText(text)
+        .then(() => toast.success('Copied'))
+        .catch(() => toast.error('Copy failed'))
+    }
+    className="inline-flex items-center gap-1 text-xs text-graphite hover:text-accent"
+    title="Copy to clipboard"
+  >
+    <Copy size={12} />
+    Copy
+  </button>
+);
 
 const ProblemDetailPage = () => {
   const { id } = useParams();
@@ -59,11 +95,16 @@ const ProblemDetailPage = () => {
     setCodeByLanguage((prev) => ({ ...prev, [language]: value }));
   // 'run' | 'submit' | null — which action is in flight
   const [busy, setBusy] = useState(null);
+  // Which action produced the results currently shown.
+  const [lastAction, setLastAction] = useState(null);
+  const [resultVersion, setResultVersion] = useState(0);
   const [submission, setSubmission]     = useState(null);
   const [testResults, setTestResults]   = useState([]);
+  const [resultsCollapsed, setResultsCollapsed] = useState(false);
 
   const navigate = useNavigate();
   const currentUser = useAuthStore((state) => state.user);
+  const isDark = useThemeStore((state) => state.isDark);
 
   const [languages, setLanguages] = useState(FALLBACK_LANGUAGES);
 
@@ -71,15 +112,34 @@ const ProblemDetailPage = () => {
   const [editForm, setEditForm]   = useState(null);
   const [isSaving, setIsSaving]   = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-  const [isDark, setIsDark] = useState(() => {
-    try { return localStorage.getItem('problemTheme') === 'dark'; } catch { return false; }
-  });
 
-  const toggleTheme = () => {
-    setIsDark(d => {
-      try { localStorage.setItem('problemTheme', d ? 'light' : 'dark'); } catch { /* storage blocked */ }
-      return !d;
-    });
+  // Width of the statement pane as a percentage of the page (desktop only).
+  const [leftPct, setLeftPct] = useState(() => {
+    try { return Number(localStorage.getItem('problemPaneWidth')) || 42; } catch { return 42; }
+  });
+  const splitRef = useRef(null);
+
+  const startResize = (e) => {
+    e.preventDefault();
+    const host = splitRef.current;
+    if (!host) return;
+    const rect = host.getBoundingClientRect();
+    let last = leftPct;
+    const onMove = (ev) => {
+      last = Math.min(65, Math.max(26, ((ev.clientX - rect.left) / rect.width) * 100));
+      setLeftPct(last);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try { localStorage.setItem('problemPaneWidth', String(Math.round(last))); } catch { /* storage blocked */ }
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   };
 
   const isOwner = Boolean(currentUser && problem?.createdBy?.id === currentUser.id);
@@ -161,7 +221,7 @@ const ProblemDetailPage = () => {
       const fresh = await api.get(`/problems/${id}`);
       setProblem(fresh.data.problem);
       setIsEditing(false);
-      toast.success('Problem updated');
+      toast.success('Problem saved');
     } catch (err) {
       toast.error(err.response?.data?.error || err.message || 'Update failed');
     } finally {
@@ -196,9 +256,10 @@ const ProblemDetailPage = () => {
         if(ignore)  return;
         setProblem(res.data.problem);
       } catch (err) {
+        if(ignore)  return;
         setError(err.response?.data?.error || err.message || 'Failed to load problem');
       } finally {
-        setIsLoading(false);
+        if(!ignore) setIsLoading(false);
       }
     };
     fetchProblem();
@@ -206,9 +267,8 @@ const ProblemDetailPage = () => {
     return () => {ignore = true};
   }, [id]);
 
-  const handleLanguageChange = (lang) => setLanguage(lang);
-
   const [history, setHistory] = useState(null);
+  const [historyVersion, setHistoryVersion] = useState(0);
 
   // Refetches when the tab opens and after each judged submission.
   useEffect(() => {
@@ -220,7 +280,7 @@ const ProblemDetailPage = () => {
       .then((res) => { if (!ignore) setHistory(res.data.submissions); })
       .catch(() => { if (!ignore) setHistory([]); });
     return () => { ignore = true; };
-  }, [activeTab, id, submission]);
+  }, [activeTab, id, historyVersion]);
 
   const loadSubmission = async (subId) => {
     try {
@@ -243,18 +303,27 @@ const ProblemDetailPage = () => {
       .catch(() => {});
   }, []);
 
+  const showResult = (action, sub, results) => {
+    setSubmission(sub);
+    setTestResults(results || []);
+    setLastAction(action);
+    setResultVersion((v) => v + 1);
+    setResultsCollapsed(false);
+  };
+
   // Runs only the visible test cases; the server stores nothing.
   const handleRun = async () => {
     if (busy) return;
 
     setBusy('run');
+    setLastAction('run');
+    setResultsCollapsed(false);
     setSubmission(null);
     setTestResults([]);
 
     try {
       const res = await api.post('/submissions/run', { problemId: Number(id), code, language });
-      setSubmission(res.data.submission);
-      setTestResults(res.data.testResults || []);
+      showResult('run', res.data.submission, res.data.testResults);
     } catch (err) {
       toast.error(err.response?.data?.error || err.message || 'Run failed');
     } finally {
@@ -266,6 +335,8 @@ const ProblemDetailPage = () => {
     if (busy) return;
 
     setBusy('submit');
+    setLastAction('submit');
+    setResultsCollapsed(false);
     setSubmission(null);
     setTestResults([]);
 
@@ -285,9 +356,13 @@ const ProblemDetailPage = () => {
         const poll = await api.get(`/submissions/${submissionId}`);
 
         if (poll.data.submission.status !== 'pending') {
-          setSubmission(poll.data.submission);
-          setTestResults(poll.data.testResults || []);
-          toast.success('Submission evaluated');
+          showResult('submit', poll.data.submission, poll.data.testResults);
+          setHistoryVersion((v) => v + 1);
+
+          const { status } = poll.data.submission;
+          const verdict = `${problem.title}: ${verdictLabel(status)}`;
+          if (status === 'accepted') toast.success(verdict);
+          else toast.error(verdict);
           return;
         }
       }
@@ -298,180 +373,208 @@ const ProblemDetailPage = () => {
     }
   };
 
+  // Keyboard shortcuts inside the editor always call the latest handlers.
+  const actionsRef = useRef({});
+  useEffect(() => {
+    actionsRef.current = { run: handleRun, submit: handleSubmit };
+  });
+
+  const handleEditorMount = (editor, monaco) => {
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => actionsRef.current.run?.());
+    editor.addCommand(
+      monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Enter,
+      () => actionsRef.current.submit?.()
+    );
+    // Monaco measures glyphs at mount; re-measure once the web font has loaded.
+    document.fonts?.ready.then(() => monaco.editor.remeasureFonts());
+  };
+
   if (isLoading) return (
     <div className="flex-1 flex items-center justify-center">
-      <LoadingSpinner />
+      <LoadingSpinner label="Loading problem" />
     </div>
   );
 
   if (error || !problem) return (
-    <div className="flex-1 flex items-center justify-center text-rose-400 text-sm">
-      {error || 'Problem not found.'}
+    <div className="flex-1 flex flex-col items-center justify-center gap-4 text-center px-4">
+      <p className="text-[15px] text-ink">{error || 'This problem doesn\u2019t exist.'}</p>
+      <Link to="/problems" className="btn btn-secondary">
+        <ArrowLeft size={16} />
+        Back to problems
+      </Link>
     </div>
   );
 
-  const difficulty  = problem.difficulty?.toLowerCase() || 'easy';
-  const diffStyle   = difficultyConfig[difficulty] || difficultyConfig.easy;
+  const diff        = difficultyOf(problem.difficulty);
   const visibleTCs  = (problem.testCases || []).filter(tc => !tc.isHidden);
-  // Most descriptions already spell out the examples; showing the sample test
-  // cases as well renders them twice.
-  // ponytail: matches "Example" only at the start of a line, so "for example"
-  // mid-sentence does not hide the block. Tighten only if that proves too loose.
   const descHasExamples = /(^|\n)\s*#{0,6}\s*\**example\b/i.test(problem.description || '');
-  const statusColor = submission ? (statusColors[submission.status] || 'text-slate-200') : '';
 
   return (
-    <div className={`flex-1 flex overflow-hidden bg-slate-950 text-slate-50 ${isDark ? 'dark' : ''}`}>
+    <div ref={splitRef} className="flex-1 flex flex-col lg:flex-row overflow-hidden">
 
-      <div className="w-[38%] min-w-[280px] flex flex-col border-r border-slate-800 overflow-hidden bg-slate-900/30">
-
-        <div className="flex shrink-0 border-b border-slate-800">
+      {/* Statement pane */}
+      <div
+        className="lg:w-(--left) max-h-[45vh] lg:max-h-none shrink-0 flex flex-col overflow-hidden bg-sheet border-b lg:border-b-0 border-rule"
+        style={{ '--left': `${leftPct}%` }}
+      >
+        <div className="h-11 shrink-0 flex items-end gap-5 px-5 border-b border-rule" role="tablist">
           {TABS.map(tab => (
             <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`px-5 py-3 text-sm font-medium transition-colors ${
-                activeTab === tab
-                  ? 'text-slate-50 border-b-2 border-indigo-500 -mb-px'
-                  : 'text-slate-400 hover:text-slate-200'
+              key={tab.id}
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`relative h-full text-sm font-medium transition-colors ${
+                activeTab === tab.id
+                  ? 'text-ink after:absolute after:inset-x-0 after:bottom-[-1px] after:h-0.5 after:bg-accent'
+                  : 'text-graphite hover:text-ink'
               }`}
             >
-              {tab}
+              {tab.label}
             </button>
           ))}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto">
+          <div className="px-6 py-6 max-w-[46rem]">
 
           {activeTab === 'Description' && (
             <>
               {isEditing ? (
 
-                <form onSubmit={handleSave} className="space-y-4">
+                <form onSubmit={handleSave} className="space-y-5">
+                  <div className="flex items-center justify-between">
+                    <h1 className="text-lg font-semibold text-ink">Edit problem</h1>
+                    <span className="text-xs text-faint">Problem {problem.id}</span>
+                  </div>
+
                   <div>
-                    <label className="block text-xs font-medium text-slate-400 mb-1">Title</label>
+                    <label htmlFor="edit-title" className="field-label">Title</label>
                     <input
+                      id="edit-title"
                       type="text"
                       value={editForm.title}
                       onChange={e => setEditForm({ ...editForm, title: e.target.value })}
                       required
                       minLength={3}
                       maxLength={200}
-                      className="w-full rounded-md bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="field"
                     />
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-400 mb-1">Difficulty</label>
-                    <select
-                      value={editForm.difficulty}
-                      onChange={e => setEditForm({ ...editForm, difficulty: e.target.value })}
-                      className="w-full rounded-md bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    >
-                      {DIFFICULTIES.map(d => (
-                        <option key={d} value={d}>{d.charAt(0).toUpperCase() + d.slice(1)}</option>
-                      ))}
-                    </select>
+                  <div className="grid sm:grid-cols-[10rem_1fr] gap-4">
+                    <div>
+                      <label htmlFor="edit-difficulty" className="field-label">Difficulty</label>
+                      <select
+                        id="edit-difficulty"
+                        value={editForm.difficulty}
+                        onChange={e => setEditForm({ ...editForm, difficulty: e.target.value })}
+                        className="field"
+                      >
+                        {DIFFICULTIES.map(d => (
+                          <option key={d} value={d}>{d.charAt(0).toUpperCase() + d.slice(1)}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="edit-tags" className="field-label">Tags</label>
+                      <input
+                        id="edit-tags"
+                        type="text"
+                        value={editForm.tagsInput}
+                        onChange={e => setEditForm({ ...editForm, tagsInput: e.target.value })}
+                        placeholder="array, hash-table"
+                        className="field"
+                      />
+                    </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-400 mb-1">Tags (comma-separated)</label>
-                    <input
-                      type="text"
-                      value={editForm.tagsInput}
-                      onChange={e => setEditForm({ ...editForm, tagsInput: e.target.value })}
-                      placeholder="e.g. array, hash-table"
-                      className="w-full rounded-md bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-400 mb-1">Description</label>
+                    <label htmlFor="edit-description" className="field-label">Statement</label>
                     <textarea
+                      id="edit-description"
                       value={editForm.description}
                       onChange={e => setEditForm({ ...editForm, description: e.target.value })}
                       required
                       minLength={10}
-                      rows={10}
-                      className="w-full rounded-md bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      rows={12}
+                      className="field font-mono text-[13px] leading-relaxed"
                     />
+                    <p className="field-hint mt-1">Markdown is supported.</p>
                   </div>
 
                   <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-medium text-slate-400">Test cases</label>
-                      <button
-                        type="button"
-                        onClick={addTC}
-                        className="px-2 py-0.5 rounded-md border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-slate-50"
-                      >
-                        Add
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="field-label mb-0">Test cases</span>
+                      <button type="button" onClick={addTC} className="btn btn-ghost btn-sm">
+                        <Plus size={14} />
+                        Add test case
                       </button>
                     </div>
 
                     <div className="space-y-3">
                       {editForm.testCases.length === 0 && (
-                        <p className="text-xs text-slate-500">No test cases. Submissions cannot be judged without at least one.</p>
+                        <p className="text-sm text-warn">Add at least one test case, or submissions can&apos;t be judged.</p>
                       )}
 
                       {editForm.testCases.map((tc, i) => (
-                        <div key={tc.id ?? `new-${i}`} className="rounded-lg border border-slate-800 bg-slate-900 p-3 space-y-2">
+                        <div key={tc.id ?? `new-${i}`} className="rounded-md border border-rule p-3 space-y-2.5">
                           <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-medium text-slate-400">Test case {i + 1}</span>
+                            <span className="text-[13px] font-medium text-ink">Test {i + 1}</span>
                             <button
                               type="button"
                               onClick={() => removeTC(i)}
-                              className="text-xs text-rose-400 hover:text-rose-300"
+                              className="text-xs text-graphite hover:text-bad"
                             >
                               Remove
                             </button>
                           </div>
 
-                          <textarea
-                            value={tc.input}
-                            onChange={e => updateTC(i, { input: e.target.value })}
-                            required
-                            rows={2}
-                            placeholder="Input"
-                            className="w-full rounded-md bg-slate-950 border border-slate-700 px-3 py-2 text-sm font-mono text-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                          />
+                          <div className="grid sm:grid-cols-2 gap-2.5">
+                            <textarea
+                              value={tc.input}
+                              onChange={e => updateTC(i, { input: e.target.value })}
+                              required
+                              rows={3}
+                              placeholder="Input"
+                              aria-label={`Test ${i + 1} input`}
+                              className="field font-mono text-[13px]"
+                            />
+                            <textarea
+                              value={tc.expectedOutput}
+                              onChange={e => updateTC(i, { expectedOutput: e.target.value })}
+                              required
+                              rows={3}
+                              placeholder="Expected output"
+                              aria-label={`Test ${i + 1} expected output`}
+                              className="field font-mono text-[13px]"
+                            />
+                          </div>
 
-                          <textarea
-                            value={tc.expectedOutput}
-                            onChange={e => updateTC(i, { expectedOutput: e.target.value })}
-                            required
-                            rows={2}
-                            placeholder="Expected output"
-                            className="w-full rounded-md bg-slate-950 border border-slate-700 px-3 py-2 text-sm font-mono text-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                          />
-
-                          <label className="flex items-center gap-2 text-xs text-slate-400">
+                          <label className="flex items-center gap-2 text-[13px] text-graphite">
                             <input
                               type="checkbox"
                               checked={tc.isHidden}
                               onChange={e => updateTC(i, { isHidden: e.target.checked })}
-                              className="accent-indigo-500"
+                              className="accent-(--accent)"
                             />
-                            Hidden (not shown to solvers)
+                            Hidden from solvers
                           </label>
                         </div>
                       ))}
                     </div>
                   </div>
 
-                  <div className="flex gap-2">
-                    <button
-                      type="submit"
-                      disabled={isSaving}
-                      className="px-4 py-1.5 rounded-md bg-indigo-500 text-white text-sm font-medium hover:bg-indigo-400 disabled:opacity-60 disabled:cursor-not-allowed"
-                    >
+                  <div className="flex gap-2 pt-1">
+                    <button type="submit" disabled={isSaving} className="btn btn-primary">
                       {isSaving ? 'Saving…' : 'Save changes'}
                     </button>
                     <button
                       type="button"
                       onClick={() => setIsEditing(false)}
                       disabled={isSaving}
-                      className="px-4 py-1.5 rounded-md border border-slate-600 text-slate-200 text-sm font-medium hover:bg-slate-800 disabled:opacity-60"
+                      className="btn btn-secondary"
                     >
                       Cancel
                     </button>
@@ -479,164 +582,157 @@ const ProblemDetailPage = () => {
                 </form>
               ) : (
                 <>
-                  <div className="flex items-start justify-between gap-3">
-                    <h1 className="text-xl font-semibold text-slate-50 leading-snug">
+                  <div className="flex items-start justify-between gap-4">
+                    <h1 className="text-[24px] font-bold tracking-tight leading-tight text-ink">
+                      <span className="text-faint font-medium mr-2 tabular-nums">{problem.id}.</span>
                       {problem.title}
                     </h1>
 
                     {isOwner && (
-                      <div className="flex shrink-0 items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={startEditing}
-                          className="px-2.5 py-1 rounded-md border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-slate-50"
-                        >
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button type="button" onClick={startEditing} className="btn btn-ghost btn-sm">
+                          <Pencil size={14} />
                           Edit
                         </button>
                         <button
                           type="button"
                           onClick={handleDelete}
                           disabled={isDeleting}
-                          className="px-2.5 py-1 rounded-md border border-rose-500/40 text-xs font-medium text-rose-400 hover:bg-rose-500/10 disabled:opacity-60 disabled:cursor-not-allowed"
+                          className="btn btn-icon btn-sm hover:text-bad"
+                          title="Delete problem"
+                          aria-label="Delete problem"
                         >
-                          {isDeleting ? 'Deleting…' : 'Delete'}
+                          <Trash2 size={15} />
                         </button>
                       </div>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className={`text-xs font-medium px-2.5 py-0.5 rounded-full ${diffStyle.cls}`}>
-                      {diffStyle.label}
+                  <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+                    <span className={`flex items-center gap-1.5 font-medium ${diff.text}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${diff.dot}`} />
+                      {diff.label}
                     </span>
-                    {(problem.tags || []).map(tag => (
-                      <span key={tag} className="text-xs text-slate-400 bg-slate-800 px-2.5 py-0.5 rounded-full">
-                        {tag}
-                      </span>
-                    ))}
+                    <span className="text-graphite tabular-nums">{percent(problem.acceptanceRate)} accepted</span>
+                    <span className="text-graphite tabular-nums">{problem.totalSubmissions ?? 0} submissions</span>
+                    {problem.createdBy?.name && (
+                      <span className="text-graphite">by {problem.createdBy.name}</span>
+                    )}
                   </div>
 
-                  <hr className="border-slate-800" />
-
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-3">
-                      Challenge
-                    </p>
-                    {
-}
-                    <div className="text-sm text-slate-300 leading-relaxed space-y-3
-                      [&_p]:my-2
-                      [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1
-                      [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:space-y-1
-                      [&_h1]:text-base [&_h1]:font-semibold [&_h1]:text-slate-100 [&_h1]:mt-4
-                      [&_h2]:text-sm [&_h2]:font-semibold [&_h2]:text-slate-100 [&_h2]:mt-4
-                      [&_h3]:text-sm [&_h3]:font-medium [&_h3]:text-slate-200 [&_h3]:mt-3
-                      [&_strong]:text-slate-100 [&_strong]:font-semibold
-                      [&_a]:text-indigo-400 [&_a]:underline
-                      [&_code]:bg-slate-800 [&_code]:text-slate-100 [&_code]:rounded [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[12px]
-                      [&_pre]:bg-slate-950 [&_pre]:border [&_pre]:border-slate-800 [&_pre]:rounded-lg [&_pre]:p-3 [&_pre]:overflow-x-auto
-                      [&_pre_code]:bg-transparent [&_pre_code]:p-0
-                      [&_blockquote]:border-l-2 [&_blockquote]:border-slate-700 [&_blockquote]:pl-3 [&_blockquote]:text-slate-400
-                      [&_table]:w-full [&_table]:text-xs [&_table]:border-collapse
-                      [&_th]:border [&_th]:border-slate-800 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left
-                      [&_td]:border [&_td]:border-slate-800 [&_td]:px-2 [&_td]:py-1">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                        {problem.description}
-                      </ReactMarkdown>
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {visibleTCs.length > 0 && !descHasExamples && (
-                <>
-                  <hr className="border-slate-800" />
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-3">
-                      Examples
-                    </p>
-                    <div className="space-y-3">
-                      {visibleTCs.slice(0, 2).map((tc, i) => (
-                        <div key={tc.id ?? i} className="rounded-lg bg-slate-900 border border-slate-800 px-4 py-3 space-y-2">
-                          <p className="text-[11px] font-medium text-slate-400">Example {i + 1}</p>
-                          <div>
-                            <p className="text-[10px] uppercase tracking-wider text-slate-600 mb-1">Input</p>
-                            <pre className="text-sm text-slate-200 font-mono whitespace-pre-wrap">{tc.input}</pre>
-                          </div>
-                          <div>
-                            <p className="text-[10px] uppercase tracking-wider text-slate-600 mb-1">Output</p>
-                            <pre className="text-sm text-emerald-400 font-mono whitespace-pre-wrap">{tc.expectedOutput}</pre>
-                          </div>
-                        </div>
+                  {(problem.tags || []).length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {problem.tags.map(tag => (
+                        <span key={tag} className="chip">{tag}</span>
                       ))}
                     </div>
+                  )}
+
+                  <div className="statement mt-6">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      {problem.description}
+                    </ReactMarkdown>
                   </div>
                 </>
               )}
 
-              <div className="pt-1 text-xs text-slate-600 flex gap-5">
-                <span>{problem.totalSubmissions ?? 0} submissions</span>
-                <span>
-                  {problem.acceptanceRate?.toFixed
-                    ? `${problem.acceptanceRate.toFixed(1)}%`
-                    : `${problem.acceptanceRate ?? 0}%`}{' '}
-                  acceptance
-                </span>
-              </div>
+              {!isEditing && visibleTCs.length > 0 && !descHasExamples && (
+                <div className="mt-8 space-y-4">
+                  <h2 className="text-[15px] font-semibold text-ink">Examples</h2>
+                  {visibleTCs.slice(0, 2).map((tc, i) => (
+                    <div key={tc.id ?? i} className="rounded-md border border-rule overflow-hidden">
+                      <div className="grid sm:grid-cols-2 sm:divide-x divide-rule">
+                        <div className="min-w-0">
+                          <div className="h-8 px-3 flex items-center justify-between bg-sunken/70 border-b border-rule">
+                            <span className="text-xs font-medium text-graphite">Input {visibleTCs.length > 1 ? i + 1 : ''}</span>
+                            <CopyButton text={tc.input} />
+                          </div>
+                          <pre className="px-3 py-2.5 font-mono text-[13px] leading-6 text-ink whitespace-pre-wrap break-words">{tc.input}</pre>
+                        </div>
+                        <div className="min-w-0 border-t sm:border-t-0 border-rule">
+                          <div className="h-8 px-3 flex items-center justify-between bg-sunken/70 border-b border-rule">
+                            <span className="text-xs font-medium text-graphite">Output {visibleTCs.length > 1 ? i + 1 : ''}</span>
+                            <CopyButton text={tc.expectedOutput} />
+                          </div>
+                          <pre className="px-3 py-2.5 font-mono text-[13px] leading-6 text-ink whitespace-pre-wrap break-words">{tc.expectedOutput}</pre>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </>
           )}
 
           {activeTab === 'Submissions' && (
-            <div className="space-y-2">
+            <div>
               {history === null ? (
-                <LoadingSpinner />
+                <LoadingSpinner label="Loading submissions" />
               ) : history.length === 0 ? (
-                <p className="text-sm text-slate-500">You haven&apos;t submitted this problem yet.</p>
+                <div className="py-10 text-center">
+                  <p className="text-[15px] font-medium text-ink">No submissions yet</p>
+                  <p className="mt-1 text-sm text-graphite">Submit a solution and it will be listed here.</p>
+                </div>
               ) : (
-                history.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => loadSubmission(s.id)}
-                    title="Load this code into the editor"
-                    className="w-full text-left rounded-lg border border-slate-800 bg-slate-900 p-3 space-y-1 hover:border-slate-700"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className={`text-sm font-semibold ${statusColors[s.status] || 'text-slate-200'}`}>
-                        {s.status.replace(/_/g, ' ').toUpperCase()}
-                      </span>
-                      <span className="text-xs text-slate-500">
-                        {new Date(s.submittedAt).toLocaleString()}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="font-mono">{s.language.toUpperCase()}</span>
-                      <span>
-                        {s.passedTests}/{s.totalTests} passed
-                        {s.runtime != null && ` · ${s.runtime}ms`}
-                      </span>
-                    </div>
-                  </button>
-                ))
+                <>
+                  <p className="text-sm text-graphite mb-3">Select a submission to load its code into the editor.</p>
+                  <ul className="rounded-md border border-rule divide-y divide-rule overflow-hidden">
+                    {history.map((s) => (
+                      <li key={s.id}>
+                        <button
+                          type="button"
+                          onClick={() => loadSubmission(s.id)}
+                          className="w-full grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 px-4 py-3 text-left hover:bg-sunken/70 transition-colors"
+                        >
+                          <span className={`text-sm font-semibold ${verdictTone(s.status)}`}>
+                            {verdictLabel(s.status)}
+                          </span>
+                          <span className="text-xs text-faint text-right" title={new Date(s.submittedAt).toLocaleString()}>
+                            {timeAgo(s.submittedAt)}
+                          </span>
+                          <span className="text-xs text-graphite">{languageLabel(s.language)}</span>
+                          <span className="text-xs text-graphite text-right tabular-nums">
+                            {s.passedTests}/{s.totalTests} tests
+                            {s.runtime != null && <span className="ml-3">{s.runtime} ms</span>}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
               )}
             </div>
           )}
 
+          </div>
         </div>
       </div>
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      {/* Drag handle between the panes */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize panes"
+        onPointerDown={startResize}
+        className="hidden lg:block w-1.5 shrink-0 cursor-col-resize bg-rule/60 hover:bg-accent/50 active:bg-accent transition-colors"
+      />
 
-        <div className="shrink-0 flex items-center justify-between px-4 py-2 border-b border-slate-800 bg-slate-900/50">
-          <div className="flex items-center gap-1">
+      {/* Editor pane */}
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-sheet">
+
+        <div className="h-11 shrink-0 flex items-center gap-2 px-3 border-b border-rule">
+          <div className="inline-flex h-8 p-0.5 rounded-md bg-sunken" role="radiogroup" aria-label="Language">
             {languages.map(({ id: lang, label }) => (
               <button
                 key={lang}
-                onClick={() => handleLanguageChange(lang)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                type="button"
+                role="radio"
+                aria-checked={language === lang}
+                onClick={() => setLanguage(lang)}
+                className={`px-3 rounded text-[13px] font-medium transition-colors ${
                   language === lang
-                    ? 'bg-slate-700 text-slate-50'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                    ? 'bg-sheet text-ink shadow-[0_1px_2px_rgb(0_0_0/0.08)]'
+                    : 'text-graphite hover:text-ink'
                 }`}
               >
                 {label}
@@ -644,7 +740,6 @@ const ProblemDetailPage = () => {
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => {
@@ -652,125 +747,74 @@ const ProblemDetailPage = () => {
                 setCode(defaultStarterCode[language] ?? '');
               }
             }}
-            title="Reset code"
-            aria-label="Reset code"
-            className="p-1.5 rounded-md border border-slate-700 hover:bg-slate-800"
+            title="Reset to starter code"
+            aria-label="Reset to starter code"
+            className="btn btn-icon btn-sm"
           >
-            <img src={resetIcon} alt="" className={`h-4 w-4 ${isDark ? 'invert' : ''}`} />
+            <RotateCcw size={15} />
           </button>
-          <button
-            type="button"
-            onClick={toggleTheme}
-            title={isDark ? 'Light mode' : 'Dark mode'}
-            aria-label={isDark ? 'Light mode' : 'Dark mode'}
-            className="p-1.5 rounded-md border border-slate-700 hover:bg-slate-800"
-          >
-            <img src={isDark ? lightModeIcon : darkModeIcon} alt="" className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={handleRun}
-            disabled={Boolean(busy)}
-            title="Run against the sample test cases"
-            className="flex items-center gap-2 px-4 py-1.5 rounded-md border border-slate-700 text-slate-200 text-sm font-medium hover:bg-slate-800 disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            {busy === 'run' && (
-              <span className="h-3.5 w-3.5 rounded-full border-2 border-slate-600 border-t-slate-200 animate-spin" />
-            )}
-            {busy === 'run' ? 'Running…' : 'Run Code'}
-          </button>
-          <button
-            type="button"
-            onClick={handleSubmit}
-            disabled={Boolean(busy)}
-            title="Judge against all test cases"
-            className="flex items-center gap-2 px-4 py-1.5 rounded-md bg-indigo-500 text-white text-sm font-medium hover:bg-indigo-400 disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            {busy === 'submit' && (
-              <span className="h-3.5 w-3.5 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-            )}
-            {busy === 'submit' ? 'Submitting…' : 'Submit'}
-          </button>
+
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRun}
+              disabled={Boolean(busy)}
+              title="Run on the sample tests (Ctrl + Enter)"
+              className="btn btn-secondary btn-sm"
+            >
+              {busy === 'run'
+                ? <span className="h-3.5 w-3.5 rounded-full border-2 border-rule border-t-ink animate-spin" />
+                : <Play size={14} />}
+              {busy === 'run' ? 'Running' : 'Run'}
+            </button>
+            <button
+              type="button"
+              onClick={handleSubmit}
+              disabled={Boolean(busy)}
+              title="Judge against every test (Ctrl + Shift + Enter)"
+              className="btn btn-primary btn-sm"
+            >
+              {busy === 'submit'
+                ? <span className="h-3.5 w-3.5 rounded-full border-2 border-accent-ink/30 border-t-accent-ink animate-spin" />
+                : <Send size={14} />}
+              {busy === 'submit' ? 'Judging' : 'Submit'}
+            </button>
           </div>
         </div>
 
-        <div className="flex-1 overflow-hidden">
+        <div className="flex-1 min-h-[12rem] overflow-hidden">
           <Editor
             height="100%"
             language={language}
             value={code}
-            theme={isDark ? 'vs-dark' : 'vs'}
+            theme={isDark ? 'baku-dark' : 'baku-light'}
+            beforeMount={defineEditorThemes}
+            onMount={handleEditorMount}
             onChange={(val) => setCode(val ?? '')}
+            loading={<LoadingSpinner label="Loading editor" />}
             options={{
               minimap: { enabled: false },
               fontSize: 14,
+              fontFamily: '"JetBrains Mono Variable", ui-monospace, monospace',
+              fontLigatures: true,
               scrollBeyondLastLine: false,
               padding: { top: 14, bottom: 14 },
-              lineDecorationsWidth: 4,
+              lineDecorationsWidth: 6,
+              renderLineHighlight: 'line',
+              smoothScrolling: true,
             }}
           />
         </div>
 
-        <div className="shrink-0 h-72 flex flex-col border-t border-slate-800 bg-slate-950">
-          <div className="flex items-center gap-4 px-4 py-2 border-b border-slate-800 shrink-0">
-            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-              Output
-            </span>
-            {submission && (
-              <>
-                <span className={`text-xs font-semibold ${statusColor}`}>
-                  {submission.status.replace(/_/g, ' ').toUpperCase()}
-                </span>
-                <span className="ml-auto text-xs text-slate-500">
-                  {submission.passedTests}/{submission.totalTests} passed · {submission.runtime}ms
-                </span>
-              </>
-            )}
-          </div>
-
-          <div className="flex-1 overflow-y-auto px-4 py-3 font-mono text-xs space-y-1.5">
-            {!submission && (
-              <span className="text-slate-600">Run your code to see results here.</span>
-            )}
-
-            {submission && testResults.map((tr, i) => {
-              const showDiff =
-                !tr.passed && tr.expectedOutput !== '[Hidden]' && tr.userOutput !== '[Hidden]';
-
-              return (
-                <div key={tr.testCaseId ?? i} className="space-y-1">
-                  <div
-                    className={`flex items-start gap-2 ${tr.passed ? 'text-emerald-400' : 'text-rose-400'}`}
-                  >
-                    <span className="shrink-0 select-none">{tr.passed ? '>>' : 'XX'}</span>
-                    <span>
-                      Test {i + 1}: {tr.passed ? 'Passed' : 'Failed'}
-                      {tr.runtime != null && (
-                        <span className="text-slate-600"> · {tr.runtime}ms</span>
-                      )}
-                      {tr.error && <span className="text-amber-400"> ({tr.error})</span>}
-                    </span>
-                  </div>
-
-                  {showDiff && (
-                    <div className="pl-6 pb-1">
-                      <OutputDiff expected={tr.expectedOutput} actual={tr.userOutput} />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-
-            {submission && (
-              <div className={`mt-1 ${submission.status === 'accepted' ? 'text-emerald-400' : 'text-slate-400'}`}>
-                {submission.status === 'accepted'
-                  ? `>> Everything OK! — ${submission.passedTests}/${submission.totalTests} tests passed (${submission.runtime}ms)`
-                  : `>> ${submission.passedTests}/${submission.totalTests} tests passed`}
-              </div>
-            )}
-          </div>
-        </div>
-
+        <TestResults
+          key={resultVersion}
+          submission={submission}
+          testResults={testResults}
+          busy={busy}
+          mode={lastAction}
+          collapsed={resultsCollapsed}
+          onToggle={() => setResultsCollapsed((c) => !c)}
+        />
       </div>
     </div>
   );

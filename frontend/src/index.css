@@ -1,87 +1,153 @@
 @import "tailwindcss";
 
-/* HackerRank-style light theme. The components are written against the dark
-   slate/indigo classes, so the palettes are remapped here instead: slate is
-   inverted (950 = page bg, 900 = card, 50 = darkest text), indigo becomes
-   HackerRank green, and the 300/400 status shades are darkened to stay
-   readable on white. */
-@theme {
-  --color-slate-50: #0e141e;
-  --color-slate-100: #1d242d;
-  --color-slate-200: #2c3540;
-  --color-slate-300: #39424e;
-  --color-slate-400: #576871;
-  --color-slate-500: #6b7c85;
-  --color-slate-600: #8a9aa1;
-  --color-slate-700: #d3dbdd;
-  --color-slate-800: #e7eeef;
-  --color-slate-900: #ffffff;
-  --color-slate-950: #f3f7f7;
+/* Baku design tokens.
+   The look borrows from a printed contest problem sheet: cool paper, dark ink,
+   a ballpoint-blue accent for actions, and the judge's verdict colours
+   (accepted / wrong / limit) kept separate from the accent so a verdict
+   never gets confused with a button. Components use the semantic names below
+   (bg-paper, text-ink, border-rule, bg-accent, text-ok ...), never raw hex. */
 
-  --color-indigo-300: #188f41;
-  --color-indigo-400: #188f41;
-  --color-indigo-500: #1ba94c;
+@custom-variant dark (&:where(.dark, .dark *));
 
-  --color-emerald-300: #15803d;
-  --color-emerald-400: #1a9f48;
-  --color-rose-300: #c62a41;
-  --color-rose-400: #e0364f;
-  --color-amber-300: #b45309;
-  --color-amber-400: #c2680a;
+:root {
+  --paper: #f4f5f7;   /* page background */
+  --sheet: #ffffff;   /* panels, table, editor chrome */
+  --sunken: #eceef2;  /* inputs on sheet, code blocks, hover rows */
+  --ink: #161b26;     /* primary text */
+  --graphite: #5b6475;/* secondary text */
+  --faint: #8a91a0;   /* tertiary text, placeholders */
+  --rule: #dfe2e8;    /* borders and dividers */
+  --accent: #2f45c4;  /* ballpoint blue: primary actions, links, focus */
+  --accent-ink: #ffffff;
+  --ok: #1d8348;
+  --bad: #c43838;
+  --warn: #a86a0c;
+  color-scheme: light;
 }
 
-/* Dark mode for the problem page: restores the original dark palette inside
-   any element with the .dark class. */
 .dark {
-  --color-slate-50: #f8fafc;
-  --color-slate-100: #f1f5f9;
-  --color-slate-200: #e2e8f0;
-  --color-slate-300: #cbd5e1;
-  --color-slate-400: #94a3b8;
-  --color-slate-500: #64748b;
-  --color-slate-600: #475569;
-  --color-slate-700: #334155;
-  --color-slate-800: #1e293b;
-  --color-slate-900: #0f172a;
-  --color-slate-950: #020617;
-
-  --color-indigo-300: #2ec866;
-  --color-indigo-400: #2ec866;
-
-  --color-emerald-300: #6ee7b7;
-  --color-emerald-400: #34d399;
-  --color-rose-300: #fda4af;
-  --color-rose-400: #fb7185;
-  --color-amber-300: #fcd34d;
-  --color-amber-400: #fbbf24;
-
+  --paper: #0f131c;
+  --sheet: #161b26;
+  --sunken: #1d2330;
+  --ink: #e7e9ee;
+  --graphite: #a0a7b6;
+  --faint: #6d7486;
+  --rule: #2a3141;
+  --accent: #8798ff;
+  --accent-ink: #0f131c;
+  --ok: #4cc38a;
+  --bad: #f2727a;
+  --warn: #e0b04f;
   color-scheme: dark;
 }
 
+@theme inline {
+  --color-paper: var(--paper);
+  --color-sheet: var(--sheet);
+  --color-sunken: var(--sunken);
+  --color-ink: var(--ink);
+  --color-graphite: var(--graphite);
+  --color-faint: var(--faint);
+  --color-rule: var(--rule);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-ok: var(--ok);
+  --color-bad: var(--bad);
+  --color-warn: var(--warn);
+
+  --font-sans: "Schibsted Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 :root {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-    sans-serif;
+  font-family: var(--font-sans);
+  font-size: 15px;
   line-height: 1.5;
-  font-weight: 400;
-  color-scheme: light;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "tnum" 0;
 }
 
 body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
-  background: #f3f7f7;
-  color: #39424e;
+  background: var(--paper);
+  color: var(--ink);
 }
 
-a {
-  text-decoration: none;
+a { text-decoration: none; color: inherit; }
+button { font-family: inherit; cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
-button {
-  font-family: inherit;
+::selection { background: color-mix(in oklab, var(--accent) 25%, transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
+/* Shared controls. Kept small on purpose: one button family, one input. */
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 h-9 px-3.5 rounded-md text-sm font-medium
+      whitespace-nowrap transition-colors disabled:opacity-55;
+  }
+  /* Always combine with .btn, e.g. className="btn btn-primary". */
+  .btn-primary { @apply bg-accent text-accent-ink hover:brightness-110; }
+  .btn-secondary { @apply bg-sheet text-ink border border-rule hover:bg-sunken; }
+  .btn-ghost { @apply text-graphite hover:text-ink hover:bg-sunken; }
+  .btn-danger { @apply text-bad border border-bad/35 hover:bg-bad/10; }
+  .btn-sm { @apply h-8 px-2.5 text-[13px]; }
+  .btn-icon { @apply w-9 px-0 text-graphite hover:text-ink hover:bg-sunken; }
+  .btn-icon.btn-sm { @apply w-8; }
+
+  .field {
+    @apply w-full rounded-md bg-sheet border border-rule px-3 py-2 text-sm text-ink
+      placeholder:text-faint transition-colors
+      focus:outline-none focus:border-accent focus:ring-3 focus:ring-accent/15;
+  }
+  .field-label { @apply block text-[13px] font-medium text-ink mb-1.5; }
+  .field-hint { @apply text-xs text-faint; }
+
+  .panel { @apply bg-sheet border border-rule rounded-lg; }
+
+  .chip {
+    @apply inline-flex items-center h-6 px-2 rounded text-xs font-medium
+      bg-sunken text-graphite;
+  }
+}
+
+/* Rendered problem statements (react-markdown output). */
+.statement { @apply text-[15px] leading-[1.7] text-ink; }
+.statement > * + * { margin-top: 0.85em; }
+.statement h1, .statement h2, .statement h3 {
+  @apply font-semibold text-ink leading-snug;
+  margin-top: 1.4em;
+}
+.statement h1 { font-size: 1.15em; }
+.statement h2 { font-size: 1.05em; }
+.statement h3 { font-size: 1em; }
+.statement ul { @apply list-disc pl-5 space-y-1; }
+.statement ol { @apply list-decimal pl-5 space-y-1; }
+.statement strong { @apply font-semibold; }
+.statement a { @apply text-accent underline underline-offset-2; }
+.statement code {
+  @apply font-mono text-[0.86em] bg-sunken rounded px-1 py-0.5;
+}
+.statement pre {
+  @apply font-mono text-[13px] leading-relaxed bg-sunken border border-rule rounded-md p-3 overflow-x-auto;
+}
+.statement pre code { @apply bg-transparent p-0 text-[13px]; }
+.statement blockquote { @apply border-l-2 border-rule pl-3 text-graphite; }
+.statement table { @apply w-full text-sm border-collapse; }
+.statement th, .statement td { @apply border border-rule px-2.5 py-1.5 text-left; }
+.statement th { @apply bg-sunken font-medium; }

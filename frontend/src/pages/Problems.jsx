@@ -1,8 +1,10 @@
-import { useEffect, useState, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Plus, Search, X } from 'lucide-react';
 import api from '../services/api.js';
 import LoadingSpinner from '../components/common/LoadingSpinner.jsx';
-import ProblemCard from '../components/problems/ProblemCard.jsx';
+import ProblemRow, { ROW_GRID } from '../components/problems/ProblemRow.jsx';
+import Pagination from '../components/problems/Pagination.jsx';
 
 const DIFFICULTIES = [
   { value: '', label: 'All' },
@@ -11,67 +13,93 @@ const DIFFICULTIES = [
   { value: 'hard', label: 'Hard' },
 ];
 
-const LIMIT = 20;
+// Problems per page.
+const LIMIT = 15;
+
+const EMPTY_RESULT = {
+  key: null,
+  page: 1,
+  problems: [],
+  totalPages: 0,
+  totalCount: 0,
+  error: '',
+};
 
 const Problems = () => {
-  const [problems, setProblems] = useState([]);
-  const [pagination, setPagination] = useState({
-    currentPage: 1,
-    totalPages: 1,
-    totalCount: 0,
-    hasMore: false,
-  });
-  const [isLoading, setIsLoading] = useState(true);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [error, setError] = useState('');
+  // The page number lives in the URL (?page=3) so the back button and shared
+  // links land on the same page.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const page = Math.max(1, Number.parseInt(searchParams.get('page'), 10) || 1);
 
   const [search, setSearch] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [difficulty, setDifficulty] = useState('');
   const [selectedTags, setSelectedTags] = useState([]);
   const [availableTags, setAvailableTags] = useState([]);
+  const [retry, setRetry] = useState(0);
 
-  const fetchProblems = useCallback(
-    async (page = 1, append = false, signal) => {
-      if (page === 1) setIsLoading(true);
-      else setIsLoadingMore(true);
-      setError('');
-      try {
-        const params = new URLSearchParams();
-        if (search.trim()) params.set('search', search.trim());
-        if (difficulty) params.set('difficulty', difficulty);
-        selectedTags.forEach((t) => params.append('tags', t));
+  const topRef = useRef(null);
 
-        params.set('page', String(page));
-        params.set('limit', String(LIMIT));
+  const setPage = (next, { replace = false } = {}) => {
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev);
+        if (next <= 1) params.delete('page');
+        else params.set('page', String(next));
+        return params;
+      },
+      { replace }
+    );
+  };
 
-        const response = await api.get(`/problems?${params.toString()}`, { signal });
-        const list = response.data.problems || [];
+  const goToPage = (next) => {
+    setPage(next);
+    topRef.current?.scrollIntoView({ block: 'start' });
+  };
+
+  // Query string for the API. Changing it triggers a fetch.
+  const query = useMemo(() => {
+    const params = new URLSearchParams();
+    if (search.trim()) params.set('search', search.trim());
+    if (difficulty) params.set('difficulty', difficulty);
+    selectedTags.forEach((t) => params.append('tags', t));
+    params.set('page', String(page));
+    params.set('limit', String(LIMIT));
+    return params.toString();
+  }, [search, difficulty, selectedTags, page]);
+
+  const requestKey = `${query}#${retry}`;
+
+  // The last response we got, tagged with the request it answers. While a new
+  // request is in flight the previous page stays on screen, dimmed.
+  const [result, setResult] = useState(EMPTY_RESULT);
+  const isLoading = result.key !== requestKey;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api
+      .get(`/problems?${query}`, { signal: controller.signal })
+      .then((response) => {
         const pag = response.data.pagination || {};
-
-        setProblems((prev) => (append ? [...prev, ...list] : list));
-        setPagination({
-          currentPage: pag.currentPage ?? page,
+        setResult({
+          key: requestKey,
+          page,
+          problems: response.data.problems || [],
           totalPages: pag.totalPages ?? 1,
           totalCount: pag.totalCount ?? 0,
-          hasMore: pag.hasMore ?? false,
+          error: '',
         });
-      } catch (err) {
-        if (signal?.aborted) return;
-
-        const message =
-          err.response?.data?.error || err.message || 'Failed to load problems';
-        setError(message);
-        if (!append) setProblems([]);
-      } finally {
-        if (!signal?.aborted) {
-          setIsLoading(false);
-          setIsLoadingMore(false);
-        }
-      }
-    },
-    [search, difficulty, selectedTags]
-  );
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setResult((prev) => ({
+          ...prev,
+          key: requestKey,
+          error: err.response?.data?.error || err.message || 'Failed to load problems',
+        }));
+      });
+    return () => controller.abort();
+  }, [query, requestKey, page]);
 
   useEffect(() => {
     const loadTags = async () => {
@@ -85,162 +113,217 @@ const Problems = () => {
     loadTags();
   }, []);
 
+  // Debounced search. A new search starts again from page 1.
   useEffect(() => {
-    const controller = new AbortController();
-    fetchProblems(1, false, controller.signal);
-    return () => controller.abort();
-  }, [fetchProblems]);
-
-  useEffect(() => {
-    const t = setTimeout(() => setSearch(searchInput), 400);
+    if (searchInput === search) return;
+    const t = setTimeout(() => {
+      setSearch(searchInput);
+      setPage(1, { replace: true });
+    }, 400);
     return () => clearTimeout(t);
-  }, [searchInput]);
+    // setPage only wraps setSearchParams, which is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchInput, search]);
+
+  const applyDifficulty = (value) => {
+    setDifficulty(value);
+    setPage(1, { replace: true });
+  };
 
   const toggleTag = (tag) => {
     setSelectedTags((prev) =>
       prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
     );
+    setPage(1, { replace: true });
   };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    setSearch(searchInput);
-  };
-
-  const loadMore = () => {
-    if (pagination.hasMore && !isLoadingMore) {
-      fetchProblems(pagination.currentPage + 1, true);
+    if (searchInput !== search) {
+      setSearch(searchInput);
+      setPage(1, { replace: true });
     }
   };
 
-  if (isLoading && problems.length === 0) {
-    return <LoadingSpinner />;
-  }
+  const hasFilters = Boolean(search.trim() || difficulty || selectedTags.length);
+  const clearFilters = () => {
+    setSearchInput('');
+    setSearch('');
+    setDifficulty('');
+    setSelectedTags([]);
+    setPage(1, { replace: true });
+  };
 
-  if (error && problems.length === 0) {
-    return (
-      <div className="text-center text-sm text-rose-400">
-        Failed to load problems: {error}
-      </div>
-    );
-  }
+  const { problems, totalPages, totalCount, error } = result;
+  const hasLoadedOnce = result.key !== null;
+  const firstShown = ((result.page ?? page) - 1) * LIMIT + 1;
+  const lastShown = firstShown + problems.length - 1;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <h2 className="text-xl font-semibold text-slate-50">Problems</h2>
-        <Link
-          to="/problems/new"
-          className="px-3 py-1.5 rounded-md text-sm font-medium bg-indigo-500 text-white hover:bg-indigo-400 w-fit"
-        >
-          Create problem
+    <div className="space-y-6">
+      <header ref={topRef} className="flex flex-wrap items-end justify-between gap-4 scroll-mt-8">
+        <div>
+          <h1 className="text-[28px] leading-tight font-bold tracking-tight text-ink">Problems</h1>
+          <p className="mt-1 text-sm text-graphite">
+            {!hasLoadedOnce
+              ? 'Loading the problem set'
+              : `${totalCount} ${totalCount === 1 ? 'problem' : 'problems'}${
+                  hasFilters ? ' match your filters' : ' in the set'
+                }`}
+          </p>
+        </div>
+        <Link to="/problems/new" className="btn btn-primary">
+          <Plus size={16} strokeWidth={2.5} />
+          New problem
         </Link>
-      </div>
+      </header>
 
       <div className="space-y-3">
-        <form onSubmit={handleSearchSubmit} className="flex gap-2">
-          <input
-            type="text"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Search by title or description..."
-            className="flex-1 min-w-0 rounded-md bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-slate-50 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          />
-          <button
-            type="submit"
-            className="px-3 py-2 rounded-md text-sm font-medium bg-slate-700 text-slate-200 hover:bg-slate-600"
-          >
-            Search
-          </button>
-        </form>
+        <div className="flex flex-col md:flex-row gap-3">
+          <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-0" role="search">
+            <Search
+              size={16}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-faint pointer-events-none"
+            />
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search titles and statements"
+              aria-label="Search problems"
+              className="field h-9 pl-9"
+            />
+          </form>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm text-slate-400">Difficulty:</span>
-          {DIFFICULTIES.map((d) => (
-            <button
-              key={d.value || 'all'}
-              type="button"
-              onClick={() => setDifficulty(d.value)}
-              className={`px-3 py-1 rounded-md text-sm font-medium transition-colors ${
-                difficulty === d.value
-                  ? 'bg-indigo-500 text-white'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-slate-50'
-              }`}
-            >
-              {d.label}
-            </button>
-          ))}
-        </div>
-        {availableTags.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm text-slate-400">Tags:</span>
-            {availableTags.map((tag) => (
+          <div
+            className="inline-flex h-9 p-0.5 rounded-md bg-sunken border border-rule w-fit"
+            role="radiogroup"
+            aria-label="Difficulty"
+          >
+            {DIFFICULTIES.map((d) => (
               <button
-                key={tag}
+                key={d.value || 'all'}
                 type="button"
-                onClick={() => toggleTag(tag)}
-                className={`px-3 py-1 rounded-md text-sm font-medium transition-colors ${
-                  selectedTags.includes(tag)
-                    ? 'bg-indigo-500 text-white'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-slate-50'
+                role="radio"
+                aria-checked={difficulty === d.value}
+                onClick={() => applyDifficulty(d.value)}
+                className={`px-3 rounded text-sm font-medium transition-colors ${
+                  difficulty === d.value
+                    ? 'bg-sheet text-ink shadow-[0_1px_2px_rgb(0_0_0/0.08)]'
+                    : 'text-graphite hover:text-ink'
                 }`}
               >
-                {tag}
+                {d.label}
               </button>
             ))}
-            {selectedTags.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setSelectedTags([])}
-                className="text-xs text-slate-500 hover:text-slate-300"
-              >
-                Clear tags
+          </div>
+        </div>
+
+        {availableTags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {availableTags.map((tag) => {
+              const on = selectedTags.includes(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => toggleTag(tag)}
+                  className={`h-7 px-2.5 rounded-full text-[13px] border transition-colors ${
+                    on
+                      ? 'bg-accent text-accent-ink border-accent'
+                      : 'bg-sheet text-graphite border-rule hover:text-ink hover:border-faint'
+                  }`}
+                >
+                  {tag}
+                </button>
+              );
+            })}
+            {hasFilters && (
+              <button type="button" onClick={clearFilters} className="btn btn-ghost btn-sm ml-1">
+                <X size={14} />
+                Clear filters
               </button>
             )}
           </div>
         )}
       </div>
 
-      {isLoading && problems.length === 0 ? (
-        <LoadingSpinner />
-      ) : problems.length === 0 ? (
-        <p className="text-sm text-slate-400">
-          No problems found. Try different search or filters, or create one using
-          the button above.
-        </p>
-      ) : (
-        <>
-          {(isLoading || pagination.totalCount > 0) && (
-            <p className="text-xs text-slate-500">
-              {isLoading ? (
-                'Updating...'
-              ) : (
-                <>Showing {problems.length} of {pagination.totalCount} problems</>
-              )}
+      {error && !isLoading ? (
+        <div className="panel px-5 py-8 text-center">
+          <p className="text-sm text-bad">Couldn&apos;t load problems: {error}</p>
+          <button type="button" onClick={() => setRetry((n) => n + 1)} className="btn btn-secondary mt-4">
+            Try again
+          </button>
+        </div>
+      ) : !hasLoadedOnce ? (
+        <LoadingSpinner label="Loading problems" />
+      ) : problems.length === 0 && !isLoading ? (
+        page > 1 && totalCount > 0 ? (
+          <div className="panel px-5 py-12 text-center">
+            <p className="text-[15px] font-medium text-ink">There&apos;s no page {page}</p>
+            <p className="mt-1 text-sm text-graphite">
+              The list has {totalPages} {totalPages === 1 ? 'page' : 'pages'}.
             </p>
-          )}
-          <div className="grid gap-3">
-            {problems.map((problem) => (
-              <ProblemCard key={problem.id} problem={problem} />
-            ))}
+            <button type="button" onClick={() => goToPage(1)} className="btn btn-secondary mt-5">
+              Go to page 1
+            </button>
           </div>
-          {pagination.hasMore && (
-            <div className="flex justify-center pt-2">
-              <button
-                type="button"
-                onClick={loadMore}
-                disabled={isLoadingMore}
-                className="px-4 py-2 rounded-md text-sm font-medium bg-slate-700 text-slate-200 hover:bg-slate-600 disabled:opacity-60"
-              >
-                {isLoadingMore ? 'Loading...' : 'Load more'}
-              </button>
+        ) : (
+          <div className="panel px-5 py-12 text-center">
+            <p className="text-[15px] font-medium text-ink">
+              {hasFilters ? 'No problems match these filters' : 'No problems yet'}
+            </p>
+            <p className="mt-1 text-sm text-graphite">
+              {hasFilters
+                ? 'Loosen the search or clear a tag to see more.'
+                : 'Write the first one: a statement and a few test cases are enough.'}
+            </p>
+            <div className="mt-5 flex justify-center gap-2">
+              {hasFilters && (
+                <button type="button" onClick={clearFilters} className="btn btn-secondary">
+                  Clear filters
+                </button>
+              )}
+              <Link to="/problems/new" className="btn btn-primary">
+                <Plus size={16} strokeWidth={2.5} />
+                New problem
+              </Link>
             </div>
-          )}
-        </>
+          </div>
+        )
+      ) : (
+        <div
+          className={`panel overflow-hidden transition-opacity ${isLoading ? 'opacity-60' : ''}`}
+          aria-busy={isLoading}
+        >
+          <div
+            className={`${ROW_GRID} px-4 h-10 bg-sunken/60 border-b border-rule text-[13px] font-medium text-graphite`}
+          >
+            <span><span className="sr-only">Status</span></span>
+            <span className="hidden sm:block">#</span>
+            <span>Title</span>
+            <span>Difficulty</span>
+            <span className="hidden sm:block text-right">Acceptance</span>
+            <span className="hidden lg:block text-right">Submissions</span>
+            <span className="hidden lg:block">Author</span>
+          </div>
+          {problems.map((problem) => (
+            <ProblemRow key={problem.id} problem={problem} />
+          ))}
+        </div>
+      )}
+
+      {problems.length > 0 && (
+        <div className="flex flex-col-reverse sm:flex-row items-center justify-between gap-3">
+          <span className="text-sm text-graphite tabular-nums">
+            {firstShown}–{lastShown} of {totalCount}
+          </span>
+          <Pagination page={page} totalPages={totalPages} onChange={goToPage} disabled={isLoading} />
+        </div>
       )}
     </div>
   );
 };
 
 export default Problems;
-

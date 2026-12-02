@@ -1,7 +1,5 @@
-/* Most layout and styling is handled with Tailwind classes.
-   This file only contains a few global tweaks. */
+/* Styling lives in Tailwind classes and the tokens in index.css. */
 
 #root {
   min-height: 100vh;
 }
-
