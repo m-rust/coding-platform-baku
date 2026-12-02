@@ -3,8 +3,15 @@ import { Check } from 'lucide-react';
 import { difficultyOf, percent } from '../../lib/judge.js';
 
 // Column layout shared with the header row in Problems.jsx.
+// Order: status, #, title, difficulty, acceptance, submissions.
+// The number columns end flush with the table's right edge. Submissions (lg+)
+// and # (sm+) are hidden on smaller screens; hidden cells take no grid track,
+// so each breakpoint lists only the columns it shows.
 export const ROW_GRID =
-  'grid grid-cols-[1.75rem_1fr_5.5rem] sm:grid-cols-[1.75rem_3rem_1fr_5.5rem_6rem] lg:grid-cols-[1.75rem_3rem_1fr_5.5rem_6rem_6rem_9rem] gap-x-3 items-center';
+  'grid items-center gap-x-4 sm:gap-x-6 ' +
+  'grid-cols-[1.25rem_1fr_5.5rem] ' +
+  'sm:grid-cols-[1.25rem_2.25rem_1fr_5.5rem_6rem] ' +
+  'lg:grid-cols-[1.25rem_2.25rem_1fr_5.5rem_6rem_6.5rem]';
 
 const StatusMark = ({ status }) => {
   if (status === 'solved') {
@@ -32,7 +39,7 @@ const ProblemRow = ({ problem }) => {
   return (
     <Link
       to={`/problems/${problem.id}`}
-      className={`${ROW_GRID} px-4 py-3 border-t border-rule first:border-t-0 hover:bg-sunken/70 transition-colors group`}
+      className={`${ROW_GRID} px-4 sm:px-5 py-3 border-t border-rule first:border-t-0 hover:bg-sunken/70 transition-colors group`}
     >
       <span className="flex items-center">
         <StatusMark status={problem.myStatus} />
@@ -68,8 +75,6 @@ const ProblemRow = ({ problem }) => {
       <span className="hidden lg:block text-sm text-graphite tabular-nums text-right">
         {problem.totalSubmissions ?? 0}
       </span>
-
-      <span className="hidden lg:block text-sm text-graphite truncate">{problem.createdBy}</span>
     </Link>
   );
 };

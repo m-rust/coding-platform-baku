@@ -298,7 +298,7 @@ const Problems = () => {
           aria-busy={isLoading}
         >
           <div
-            className={`${ROW_GRID} px-4 h-10 bg-sunken/60 border-b border-rule text-[13px] font-medium text-graphite`}
+            className={`${ROW_GRID} px-4 sm:px-5 h-10 bg-sunken/60 border-b border-rule text-[13px] font-medium text-graphite`}
           >
             <span><span className="sr-only">Status</span></span>
             <span className="hidden sm:block">#</span>
@@ -306,7 +306,6 @@ const Problems = () => {
             <span>Difficulty</span>
             <span className="hidden sm:block text-right">Acceptance</span>
             <span className="hidden lg:block text-right">Submissions</span>
-            <span className="hidden lg:block">Author</span>
           </div>
           {problems.map((problem) => (
             <ProblemRow key={problem.id} problem={problem} />
