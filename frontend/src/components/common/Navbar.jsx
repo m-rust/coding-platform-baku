@@ -1,4 +1,4 @@
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { LogOut, Moon, Sun } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '../../store/authStore.js';
@@ -14,6 +14,45 @@ export const BakuMark = ({ className = 'h-7 w-7' }) => (
     />
   </svg>
 );
+
+// Sign up / Log in as one pill with a highlight that slides to the page
+// you're on. Both segments are the same width (inline-grid with two equal
+// columns), so the highlight is half the inner width and moves by exactly
+// its own width. Logged-out visitors only ever land on / or /register, so
+// anything other than /register counts as the log-in side.
+const AuthSwitch = () => {
+  const { pathname } = useLocation();
+  const onSignup = pathname === '/register';
+
+  const segmentClass = (active) =>
+    `relative z-10 h-8 px-4 inline-flex items-center justify-center rounded-full text-sm font-medium whitespace-nowrap transition-colors duration-300 ${
+      active ? 'text-accent-ink' : 'text-graphite hover:text-ink'
+    }`;
+
+  return (
+    <div className="relative inline-grid grid-cols-2 p-[3px] rounded-full border border-rule bg-sheet">
+      <span
+        aria-hidden="true"
+        className="absolute top-[3px] bottom-[3px] left-[3px] w-[calc(50%-3px)] rounded-full bg-accent shadow-sm transition-transform duration-300 ease-[cubic-bezier(.2,.7,.2,1)]"
+        style={{ transform: onSignup ? 'translateX(0)' : 'translateX(100%)' }}
+      />
+      <Link
+        to="/register"
+        className={segmentClass(onSignup)}
+        aria-current={onSignup ? 'page' : undefined}
+      >
+        Sign up
+      </Link>
+      <Link
+        to="/"
+        className={segmentClass(!onSignup)}
+        aria-current={!onSignup ? 'page' : undefined}
+      >
+        Log in
+      </Link>
+    </div>
+  );
+};
 
 const Navbar = () => {
   const navigate = useNavigate();
@@ -69,14 +108,7 @@ const Navbar = () => {
           </button>
 
           {!isAuthenticated ? (
-            <>
-              <Link to="/" className="btn btn-ghost">
-                Log in
-              </Link>
-              <Link to="/register" className="btn btn-primary">
-                Sign up
-              </Link>
-            </>
+            <AuthSwitch />
           ) : (
             <>
               <NavLink

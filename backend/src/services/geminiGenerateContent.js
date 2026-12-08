@@ -3,7 +3,11 @@ import { toCodeforcesInput, toCodeforcesOutput } from './toCodeforces.js';
 const GEMINI_API_URL =
     'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent';
 
-const EXTRACTION_PROMPT = `You are given an image of a coding problem (like from LeetCode or a similar platform).
+const EXTRACTION_PROMPT = `You are given one or more images of a single coding problem (like from LeetCode or a similar platform).
+When there are several images, they are screenshots of the same problem in reading order
+(for example the statement scrolled across several screens, or the examples and constraints
+captured separately). Combine them into one problem. Where consecutive screenshots overlap,
+include the overlapping text only once.
 Extract the problem details and return a JSON object with exactly these fields:
 - title: string
 - description: string (full problem statement, an "Input Format" and an "Output Format"
@@ -13,7 +17,8 @@ Extract the problem details and return a JSON object with exactly these fields:
 - difficulty: one of "easy", "medium", "hard"
 - tags: array of relevant topic tags (e.g. ["array", "hash-table"])
 - testCases: array of objects with { input: string, expectedOutput: string, isHidden: boolean }
-  (isHidden should be false for all examples visible in the image)
+  (isHidden should be false for all examples visible in the images; list each example once
+  even if it appears in more than one screenshot)
 
 Rules for testCases (Codeforces-style plain text, read from stdin / printed to stdout):
 - No variable names, brackets, commas or quotes. Not "nums = [2,7,11,15], target = 9"
@@ -27,23 +32,31 @@ Rules for testCases (Codeforces-style plain text, read from stdin / printed to s
 
 Return ONLY valid JSON. No markdown fences, no explanation.`;
 
-export const extractProblemFromImage = async (base64Image, mimeType) => {
+// Builds the parts list sent to Gemini: the prompt, then each image in order.
+// With more than one image, each is preceded by a short "Screenshot i of n"
+// label so the model keeps them in sequence.
+export const buildParts = (images) => {
+    const parts = [{ text: EXTRACTION_PROMPT }];
+    images.forEach(({ base64, mimeType }, i) => {
+        if (images.length > 1) parts.push({ text: `Screenshot ${i + 1} of ${images.length}:` });
+        parts.push({ inline_data: { mime_type: mimeType, data: base64 } });
+    });
+    return parts;
+};
+
+// images: [{ base64, mimeType }, ...] in reading order.
+export const extractProblemFromImages = async (images) => {
     const response = await fetch(`${GEMINI_API_URL}?key=${process.env.GEMINI_API_KEY}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-            contents: [{
-                parts: [
-                    { text: EXTRACTION_PROMPT },
-                    { inline_data: { mime_type: mimeType, data: base64Image } },
-                ],
-            }],
+            contents: [{ parts: buildParts(images) }],
         }),
     });
 
     if (!response.ok) {
-        const err = await response.json();
-        throw new Error(err.error?.message || 'Gemini API error');
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.error?.message || `Gemini API error (${response.status})`);
     }
 
     const data = await response.json();
@@ -63,3 +76,7 @@ export const extractProblemFromImage = async (base64Image, mimeType) => {
 
     return parsed;
 };
+
+// Single-image form, kept for any existing callers.
+export const extractProblemFromImage = (base64Image, mimeType) =>
+    extractProblemFromImages([{ base64: base64Image, mimeType }]);

@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import ReactMarkdown from 'react-markdown';
@@ -16,6 +16,23 @@ const PARAM_TYPES = [
   { value: 'array',   label: 'Array',   placeholder: '1 2 3 4 5' },
   { value: 'boolean', label: 'Boolean', placeholder: 'true' },
 ];
+
+// Screenshot import limits. Keep in step with ImageConversion.js on the API.
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const MAX_IMAGES = 5;
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 7 * 1024 * 1024;
+const toMB = (bytes) => `${Math.round(bytes / (1024 * 1024))} MB`;
+
+let nextImageId = 0;
+
+const fileToBase64 = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload  = () => resolve(String(reader.result).split(',')[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 
 const emptyParam = () => ({ type: 'integer', value: '' });
 const emptyTestCase = () => ({ parameters: [emptyParam()], expectedOutput: '', isHidden: false });
@@ -72,49 +89,101 @@ const CreateProblemPage = () => {
   const [tagsInput, setTagsInput]     = useState('');
   const [testCases, setTestCases]     = useState([emptyTestCase()]);
   const [isSubmitting, setIsSubmitting]           = useState(false);
-  const [imageFile, setImageFile]                 = useState(null);
-  const [imagePreview, setImagePreview]           = useState(null);
+  // Screenshots to import, in reading order: [{ id, file, url }].
+  const [images, setImages]                       = useState([]);
   const [isImageSubmitting, setIsImageSubmitting] = useState(false);
   const [isDragging, setIsDragging]               = useState(false);
   const [showPreview, setShowPreview]             = useState(false);
 
   const tags = tagsInput.split(',').map((t) => t.trim()).filter(Boolean);
 
-  const applyImageFile = (file) => {
-    if (!file || !file.type.startsWith('image/')) {
-      toast.error('Choose an image file (PNG, JPG or WEBP)');
-      return;
+  // Free the preview URLs when the page goes away.
+  const imagesRef = useRef(images);
+  useEffect(() => { imagesRef.current = images; }, [images]);
+  useEffect(() => () => imagesRef.current.forEach((img) => URL.revokeObjectURL(img.url)), []);
+
+  // Adds files to the end of the list. Anything that breaks a limit is
+  // skipped and reported; the rest still go in.
+  const addImageFiles = useCallback((fileList) => {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+
+    const problems = [];
+    const accepted = [];
+    let total = images.reduce((sum, img) => sum + img.file.size, 0);
+
+    for (const file of files) {
+      const name = file.name || 'Pasted image';
+      if (!IMAGE_TYPES.includes(file.type)) {
+        problems.push(`${name} isn't a PNG, JPG, WEBP or GIF`);
+        continue;
+      }
+      if (images.length + accepted.length >= MAX_IMAGES) {
+        problems.push(`Up to ${MAX_IMAGES} screenshots at a time`);
+        break;
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        problems.push(`${name} is over ${toMB(MAX_IMAGE_BYTES)}`);
+        continue;
+      }
+      if (total + file.size > MAX_TOTAL_BYTES) {
+        problems.push(`Screenshots can be ${toMB(MAX_TOTAL_BYTES)} in total`);
+        break;
+      }
+      total += file.size;
+      accepted.push({ id: ++nextImageId, file, url: URL.createObjectURL(file) });
     }
-    setImageFile(file);
-    setImagePreview((previous) => {
-      if (previous) URL.revokeObjectURL(previous);
-      return URL.createObjectURL(file);
-    });
+
+    if (accepted.length) setImages((prev) => [...prev, ...accepted]);
+    if (problems.length) {
+      toast.error(problems.length > 1 ? `${problems[0]} (and ${problems.length - 1} more)` : problems[0]);
+    }
+  }, [images]);
+
+  // Ctrl+V / Cmd+V anywhere on the page adds pasted screenshots. Plain text
+  // pastes (into the statement, say) are left alone.
+  useEffect(() => {
+    const onPaste = (e) => {
+      const files = Array.from(e.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'));
+      if (files.length === 0) return;
+      e.preventDefault();
+      addImageFiles(files);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [addImageFiles]);
+
+  const openImagePicker = () => fileInputRef.current?.click();
+
+  const handleImageChange = (e) => {
+    addImageFiles(e.target.files);
+    // Reset so choosing the same file again still fires onChange.
+    e.target.value = '';
+  };
+  const handleDragOver  = (e) => { e.preventDefault(); setIsDragging(true); };
+  const handleDragLeave = () => setIsDragging(false);
+  const handleDrop      = (e) => { e.preventDefault(); setIsDragging(false); addImageFiles(e.dataTransfer.files); };
+
+  const removeImage = (id) => {
+    const img = images.find((i) => i.id === id);
+    if (img) URL.revokeObjectURL(img.url);
+    setImages((prev) => prev.filter((i) => i.id !== id));
   };
 
-  const handleImageChange  = (e) => { const f = e.target.files?.[0]; if (f) applyImageFile(f); };
-  const handleDragOver     = (e) => { e.preventDefault(); setIsDragging(true); };
-  const handleDragLeave    = () => setIsDragging(false);
-  const handleDrop         = (e) => { e.preventDefault(); setIsDragging(false); const f = e.dataTransfer.files?.[0]; if (f) applyImageFile(f); };
-
-  const clearImage = () => {
-    setImageFile(null);
-    setImagePreview(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
+  const clearImages = () => {
+    images.forEach((img) => URL.revokeObjectURL(img.url));
+    setImages([]);
   };
 
   const handleImageSubmit = async () => {
-    if (!imageFile || isImageSubmitting) return;
+    if (images.length === 0 || isImageSubmitting) return;
     setIsImageSubmitting(true);
     try {
-      const base64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload  = () => resolve(reader.result.split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(imageFile);
-      });
+      const payload = await Promise.all(
+        images.map(async ({ file }) => ({ base64: await fileToBase64(file), mimeType: file.type }))
+      );
 
-      const { data } = await api.post('/problems/extract-from-image', { base64, mimeType: imageFile.type });
+      const { data } = await api.post('/problems/extract-from-image', { images: payload });
 
       if (data.title) setTitle(data.title);
       if (data.description) setDescription(data.description);
@@ -128,9 +197,11 @@ const CreateProblemPage = () => {
         })));
       }
 
-      toast.success('Form filled from the screenshot. Check it before creating.');
+      toast.success(
+        `Form filled from ${images.length === 1 ? 'the screenshot' : `${images.length} screenshots`}. Check it before creating.`
+      );
     } catch (err) {
-      toast.error(err.response?.data?.error || err.message || 'Failed to extract problem from image');
+      toast.error(err.response?.data?.error || err.message || 'Failed to extract problem from the screenshots');
     } finally {
       setIsImageSubmitting(false);
     }
@@ -162,8 +233,6 @@ const CreateProblemPage = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (isSubmitting) return;
-    // Checked here too: the textarea's minLength is skipped while Preview is open.
-    if (description.trim().length < 10) { toast.error('The statement needs at least 10 characters'); return; }
     if (tags.length === 0) { toast.error('Add at least one tag'); return; }
 
     const payload = {
@@ -383,54 +452,105 @@ const CreateProblemPage = () => {
         <aside className="panel p-5 lg:sticky lg:top-0 order-first lg:order-none">
           <h2 className="flex items-center gap-2 text-[15px] font-semibold text-ink">
             <Sparkles size={16} className="text-accent" />
-            Import from a screenshot
+            Import from screenshots
           </h2>
           <p className="mt-1 text-sm text-graphite">
-            Drop in a screenshot of a problem and Baku fills in the form for you to review.
+            Add one or more screenshots of a problem, in reading order, and Baku fills in the form
+            for you to review.
           </p>
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={IMAGE_TYPES.join(',')}
+            multiple
+            className="sr-only"
+            tabIndex={-1}
+            onChange={handleImageChange}
+          />
+
           <div
-            onClick={() => !imageFile && fileInputRef.current?.click()}
-            onKeyDown={(e) => { if (!imageFile && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); fileInputRef.current?.click(); } }}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
-            role={imageFile ? undefined : 'button'}
-            tabIndex={imageFile ? undefined : 0}
-            aria-label={imageFile ? undefined : 'Choose a screenshot'}
             className={`mt-4 rounded-md border-2 border-dashed transition-colors ${
-              isDragging ? 'border-accent bg-accent/5'
-                : imageFile ? 'border-rule'
-                : 'border-rule hover:border-accent/60 cursor-pointer'
+              isDragging ? 'border-accent bg-accent/5' : 'border-rule'
             }`}
           >
-            <input ref={fileInputRef} type="file" accept="image/*" className="sr-only" onChange={handleImageChange} />
-
-            {imagePreview ? (
-              <div className="p-2">
-                <div className="relative rounded overflow-hidden bg-sunken">
-                  <img src={imagePreview} alt="Selected screenshot" className="w-full max-h-56 object-contain" />
-                  <button type="button" onClick={clearImage}
-                    className="absolute top-1.5 right-1.5 h-7 w-7 rounded-full bg-sheet border border-rule text-graphite hover:text-ink grid place-items-center"
-                    aria-label="Remove screenshot">
-                    <X size={14} />
-                  </button>
-                </div>
-                <p className="mt-2 text-xs text-graphite truncate px-1">{imageFile.name}</p>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center gap-2 py-8 px-4 text-center select-none">
+            {images.length === 0 ? (
+              <button
+                type="button"
+                onClick={openImagePicker}
+                className="w-full flex flex-col items-center gap-2 py-8 px-4 text-center rounded hover:bg-sunken/40 transition-colors"
+              >
                 <ImageUp size={22} className="text-faint" />
-                <p className="text-sm text-ink">Drop an image or <span className="text-accent font-medium">browse</span></p>
-                <p className="text-xs text-faint">PNG, JPG or WEBP</p>
-              </div>
+                <span className="text-sm text-ink">
+                  Drop images or <span className="text-accent font-medium">browse</span>
+                </span>
+                <span className="text-xs text-faint">
+                  Or paste with Ctrl+V. Up to {MAX_IMAGES}, PNG, JPG or WEBP.
+                </span>
+              </button>
+            ) : (
+              <ul className="p-2 grid grid-cols-2 gap-2">
+                {images.map((img, i) => (
+                  <li key={img.id} className="relative aspect-[4/3] rounded overflow-hidden bg-sunken border border-rule">
+                    <img
+                      src={img.url}
+                      alt={`Screenshot ${i + 1}`}
+                      title={img.file.name}
+                      className="h-full w-full object-cover object-top"
+                    />
+                    <span className="absolute top-1.5 left-1.5 h-5 min-w-5 px-1 rounded-full bg-ink/80 text-paper text-[11px] font-semibold grid place-items-center tabular-nums">
+                      {i + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeImage(img.id)}
+                      disabled={isImageSubmitting}
+                      className="absolute top-1 right-1 h-6 w-6 rounded-full bg-sheet border border-rule text-graphite hover:text-ink grid place-items-center disabled:opacity-50"
+                      aria-label={`Remove screenshot ${i + 1}`}
+                    >
+                      <X size={13} />
+                    </button>
+                  </li>
+                ))}
+                {images.length < MAX_IMAGES && (
+                  <li>
+                    <button
+                      type="button"
+                      onClick={openImagePicker}
+                      disabled={isImageSubmitting}
+                      className="aspect-[4/3] w-full rounded border border-dashed border-rule text-graphite hover:text-accent hover:border-accent/60 flex flex-col items-center justify-center gap-1 text-xs font-medium transition-colors disabled:opacity-50"
+                    >
+                      <Plus size={16} />
+                      Add more
+                    </button>
+                  </li>
+                )}
+              </ul>
             )}
           </div>
 
-          <button type="button" onClick={handleImageSubmit} disabled={!imageFile || isImageSubmitting}
+          {images.length > 0 && (
+            <div className="mt-2 flex items-center justify-between gap-2 px-0.5 text-xs text-graphite">
+              <span>{images.length} of {MAX_IMAGES}, read in this order</span>
+              <button
+                type="button"
+                onClick={clearImages}
+                disabled={isImageSubmitting}
+                className="font-medium hover:text-ink disabled:opacity-50"
+              >
+                Clear all
+              </button>
+            </div>
+          )}
+
+          <button type="button" onClick={handleImageSubmit} disabled={images.length === 0 || isImageSubmitting}
             className="btn btn-secondary w-full mt-3">
             {isImageSubmitting
-              ? <><span className="h-3.5 w-3.5 rounded-full border-2 border-rule border-t-ink animate-spin" />Reading screenshot</>
+              ? <><span className="h-3.5 w-3.5 rounded-full border-2 border-rule border-t-ink animate-spin" />
+                  {images.length > 1 ? `Reading ${images.length} screenshots` : 'Reading screenshot'}</>
               : 'Fill the form'}
           </button>
         </aside>

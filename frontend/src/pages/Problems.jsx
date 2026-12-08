@@ -16,6 +16,48 @@ const DIFFICULTIES = [
 // Problems per page.
 const LIMIT = 15;
 
+// Columns the list can be sorted by. Must match SORT_FIELDS in the API.
+const SORT_FIELDS = ['difficulty', 'acceptance'];
+
+// Two stacked triangles. The one for the current direction is filled in;
+// both stay faint when the column isn't the one being sorted.
+const SortArrows = ({ dir }) => (
+  <svg viewBox="0 0 8 13" className="h-[13px] w-2 shrink-0" aria-hidden="true">
+    <path
+      d="M4 0 8 5H0z"
+      className={`transition-colors ${dir === 'asc' ? 'fill-accent' : 'fill-faint/45'}`}
+    />
+    <path
+      d="M4 13 0 8h8z"
+      className={`transition-colors ${dir === 'desc' ? 'fill-accent' : 'fill-faint/45'}`}
+    />
+  </svg>
+);
+
+const SortHeader = ({ label, field, sort, order, onSort }) => {
+  const active = sort === field;
+  const dir = active ? order : null;
+  const next = active && order === 'asc' ? 'descending' : 'ascending';
+  return (
+    <button
+      type="button"
+      onClick={() => onSort(field)}
+      title={`Sort by ${label.toLowerCase()}, ${next}`}
+      className={`inline-flex items-center gap-1.5 -mx-1 px-1 h-7 rounded transition-colors hover:text-ink ${
+        active ? 'text-ink' : ''
+      }`}
+    >
+      {label}
+      <SortArrows dir={dir} />
+      {active && (
+        <span className="sr-only">
+          , sorted {order === 'asc' ? 'ascending' : 'descending'}
+        </span>
+      )}
+    </button>
+  );
+};
+
 const EMPTY_RESULT = {
   key: null,
   page: 1,
@@ -30,6 +72,11 @@ const Problems = () => {
   // links land on the same page.
   const [searchParams, setSearchParams] = useSearchParams();
   const page = Math.max(1, Number.parseInt(searchParams.get('page'), 10) || 1);
+  // Sort lives in the URL too (?sort=difficulty&order=desc). No sort means
+  // the API's default order, newest first.
+  const sortParam = searchParams.get('sort');
+  const sort = SORT_FIELDS.includes(sortParam) ? sortParam : '';
+  const order = searchParams.get('order') === 'desc' ? 'desc' : 'asc';
 
   const [search, setSearch] = useState('');
   const [searchInput, setSearchInput] = useState('');
@@ -63,10 +110,14 @@ const Problems = () => {
     if (search.trim()) params.set('search', search.trim());
     if (difficulty) params.set('difficulty', difficulty);
     selectedTags.forEach((t) => params.append('tags', t));
+    if (sort) {
+      params.set('sort', sort);
+      params.set('order', order);
+    }
     params.set('page', String(page));
     params.set('limit', String(LIMIT));
     return params.toString();
-  }, [search, difficulty, selectedTags, page]);
+  }, [search, difficulty, selectedTags, sort, order, page]);
 
   const requestKey = `${query}#${retry}`;
 
@@ -125,6 +176,20 @@ const Problems = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchInput, search]);
 
+  // First click on a column sorts it ascending (easy first, lowest acceptance
+  // first); each further click on the same column flips the order. A new
+  // sort starts again from page 1.
+  const applySort = (field) => {
+    const nextOrder = sort === field && order === 'asc' ? 'desc' : 'asc';
+    setSearchParams((prev) => {
+      const params = new URLSearchParams(prev);
+      params.set('sort', field);
+      params.set('order', nextOrder);
+      params.delete('page');
+      return params;
+    });
+  };
+
   const applyDifficulty = (value) => {
     setDifficulty(value);
     setPage(1, { replace: true });
@@ -172,7 +237,7 @@ const Problems = () => {
                 }`}
           </p>
         </div>
-        <Link to="/problems/new" className="btn btn-primary">
+        <Link to="/problems/new" className="btn btn-soft">
           <Plus size={16} strokeWidth={2.5} />
           New problem
         </Link>
@@ -285,7 +350,7 @@ const Problems = () => {
                   Clear filters
                 </button>
               )}
-              <Link to="/problems/new" className="btn btn-primary">
+              <Link to="/problems/new" className="btn btn-soft">
                 <Plus size={16} strokeWidth={2.5} />
                 New problem
               </Link>
@@ -303,8 +368,12 @@ const Problems = () => {
             <span><span className="sr-only">Status</span></span>
             <span className="hidden sm:block">#</span>
             <span>Title</span>
-            <span>Difficulty</span>
-            <span className="hidden sm:block text-right">Acceptance</span>
+            <span>
+              <SortHeader label="Difficulty" field="difficulty" sort={sort} order={order} onSort={applySort} />
+            </span>
+            <span className="hidden sm:flex justify-end">
+              <SortHeader label="Acceptance" field="acceptance" sort={sort} order={order} onSort={applySort} />
+            </span>
             <span className="hidden lg:block text-right">Submissions</span>
           </div>
           {problems.map((problem) => (

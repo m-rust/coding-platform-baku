@@ -134,11 +134,68 @@ const getProblem = async(req,res) => {
     }
 }
 
+// Sorting for the problem list. `sort` is one of SORT_FIELDS, `order` is
+// asc or desc; anything else falls back to the default (newest first).
+const SORT_FIELDS = ['difficulty', 'acceptance'];
+const DIFFICULTY_ORDER = ['easy', 'medium', 'hard'];
+// Applied after the chosen sort so problems that tie keep a stable order,
+// the same order as the unsorted list.
+const DEFAULT_ORDER = [{ createdAt: 'desc' }, { id: 'desc' }];
+
+// Difficulty is stored as text, and alphabetical order would put "hard"
+// before "medium". So the list is treated as one bucket per level, in rank
+// order: count each bucket, then fetch only the slice of each bucket that
+// falls inside the requested page. That's one groupBy plus at most one
+// findMany per level the page touches, and the same `where` as everywhere
+// else, so filters and page numbers behave exactly as they do unsorted.
+const findProblemsByDifficulty = async ({ where, skip, take, order, include }) => {
+    const groups = await prisma.problem.groupBy({
+        by: ['difficulty'],
+        where,
+        _count: { _all: true }
+    });
+    const countOf = Object.fromEntries(groups.map(g => [g.difficulty, g._count._all]));
+
+    // Any value outside easy/medium/hard (old or hand-edited rows) goes last
+    // rather than vanishing from the list.
+    const others = Object.keys(countOf).filter(d => !DIFFICULTY_ORDER.includes(d)).sort();
+    const levels = order === 'desc'
+        ? [...DIFFICULTY_ORDER].reverse().concat(others)
+        : DIFFICULTY_ORDER.concat(others);
+
+    const problems = [];
+    let offset = skip;
+    let remaining = take;
+
+    for (const level of levels) {
+        if (remaining <= 0) break;
+        const inLevel = countOf[level] || 0;
+        if (offset >= inLevel) {
+            offset -= inLevel;
+            continue;
+        }
+        const rows = await prisma.problem.findMany({
+            where: { AND: [where, { difficulty: level }] },
+            orderBy: DEFAULT_ORDER,
+            skip: offset,
+            take: remaining,
+            include
+        });
+        problems.push(...rows);
+        remaining -= rows.length;
+        offset = 0;
+    }
+
+    return problems;
+};
+
 const getAllProblems = async (req, res) => {
     try {
         const userId = req.user?.id;
 
         const { difficulty, tags, search, page = 1, limit = 20 } = req.query;
+        const sort = SORT_FIELDS.includes(req.query.sort) ? req.query.sort : null;
+        const order = req.query.order === 'desc' ? 'desc' : 'asc';
 
         const where = {};
 
@@ -163,28 +220,37 @@ const getAllProblems = async (req, res) => {
         const skip = (parseInt(page) - 1) * parseInt(limit);
         const take = parseInt(limit);
 
-        const [problems, totalCount] = await Promise.all([
-            prisma.problem.findMany({
+        const include = {
+            createdBy: {
+                select: {
+                    id: true,
+                    name: true
+                }
+            },
+            _count: {
+                select: {
+                    testCases: true
+                }
+            }
+        };
+
+        const findPage = () => {
+            if (sort === 'difficulty') {
+                return findProblemsByDifficulty({ where, skip, take, order, include });
+            }
+            return prisma.problem.findMany({
                 where,
                 skip,
                 take,
-                // Problem number order (matches the # column). id is unique,
-                // so the order, and therefore paging, is stable.
-                orderBy: { id: 'asc' },
-                include: {
-                    createdBy: {
-                        select: {
-                            id: true,
-                            name: true
-                        }
-                    },
-                    _count: {
-                        select: {
-                            testCases: true
-                        }
-                    }
-                }
-            }),
+                orderBy: sort === 'acceptance'
+                    ? [{ acceptanceRate: order }, ...DEFAULT_ORDER]
+                    : DEFAULT_ORDER,
+                include
+            });
+        };
+
+        const [problems, totalCount] = await Promise.all([
+            findPage(),
             prisma.problem.count({ where })
         ]);
 
@@ -193,7 +259,7 @@ const getAllProblems = async (req, res) => {
             const userProgress = await prisma.problemProgress.findMany({
                 where: { userId: userId }
             });
-            
+
             userProgress.forEach(p => {
                 progressMap[p.problemId] = p.status;
             });
@@ -225,8 +291,8 @@ const getAllProblems = async (req, res) => {
 
     } catch (error) {
         console.error('Get all problems error:', error);
-        return res.status(500).json({ 
-            error: "Server error" 
+        return res.status(500).json({
+            error: "Server error"
         });
     }
 };
