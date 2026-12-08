@@ -24,6 +24,19 @@ const StandardLayout = () => (
   </main>
 );
 
+// Same as StandardLayout, but with the graph-paper background running the
+// full width of the scroll area (see .grid-paper in index.css). The grid sits
+// on a min-h-full wrapper rather than on <main> so it scrolls with the page.
+const LandingLayout = () => (
+  <main className="relative flex-1 overflow-y-auto">
+    <div className="grid-paper min-h-full">
+      <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
+        <Outlet />
+      </div>
+    </div>
+  </main>
+);
+
 // Keyed on the id so moving between problems mounts a fresh page with fresh state.
 const ProblemRoute = () => <ProblemDetailPage key={useParams().id} />;
 
@@ -57,10 +70,13 @@ function App() {
             <Route path="/problems/:id" element={<ProblemRoute />} />
           </Route>
 
-          <Route element={<StandardLayout />}>
+          <Route element={<LandingLayout />}>
             <Route path="/" element={user ? <Navigate to="/problems" replace /> : <Login />} />
             <Route path="/login" element={<Navigate to="/" replace />} />
             <Route path="/register" element={<Register />} />
+          </Route>
+
+          <Route element={<StandardLayout />}>
             <Route element={<ProtectedRoute />}>
               <Route path="/problems" element={<Problems />} />
               <Route path="/problems/new" element={<CreateProblemPage />} />

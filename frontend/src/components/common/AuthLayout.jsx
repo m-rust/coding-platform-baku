@@ -190,7 +190,11 @@ const JudgeDemo = () => {
 
 const AuthLayout = ({ children }) => (
   <div className="grid gap-12 lg:gap-20 lg:grid-cols-[1.1fr_1fr] lg:items-center py-4 lg:py-14">
-    <div className="space-y-6 max-w-xl">
+    {/* Pinned to the top of the row. The sign-up form is taller than the
+        log-in form, so the row height changes between the two pages; if this
+        column were centred like the form, it would shift down a few pixels
+        on sign-up. */}
+    <div className="space-y-6 max-w-xl lg:self-start">
       <h1 className="text-[34px] sm:text-[44px] leading-[1.05] font-extrabold tracking-[-0.025em] text-ink">
         Write a solution.
         <br />
